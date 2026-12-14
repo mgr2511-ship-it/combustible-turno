@@ -222,6 +222,9 @@ th{font:700 .74rem var(--f-body);text-transform:uppercase;letter-spacing:.06em;c
 td.n{text-align:right}
 td.cbad{background:var(--danger-bg);color:var(--danger);font-weight:700}
 tr.row-bad td:first-child{box-shadow:inset 4px 0 0 var(--danger)}
+table.py-proy tr.py-low td{background:#e57373;color:#fff;font-weight:600}
+table.py-proy tr.py-low td .hint{color:#fff}
+input.py-est{font-style:italic}
 tr.click{cursor:pointer}
 tr.click:hover td{background:var(--field)}
 td.wrap{white-space:normal;min-width:220px}
@@ -2939,20 +2942,50 @@ function diasPedido(jue){var o=[];for(var i=5;i<=11;i++)o.push(addDays(jue,i));r
 function idPG(dist,jue){return 'PG-'+dist+'-'+jue;}
 function opsRecibidas(dist){var m={};getTurnos(dist).forEach(function(r){(r.camiones||[]).forEach(function(c){if(c.op)m[String(c.op).trim()]={remito:c.remito,fecha:r.fecha,litros:c.litros};});});return m;}
 function existenciaEn(dist,jue){var map=mapTurnos(getTurnos(dist)),r=map[dist+'#'+jue+'#1'];if(r)return {v:r.total,fuente:'medición de las 12:00 del '+fFecha(jue)};
-  var a=getTurnos(dist).filter(function(x){return x.fecha<=jue;});var l=a[a.length-1];return l?{v:l.total,fuente:'último turno cerrado ('+slotLabel(l)+')'}:{v:null,fuente:'sin turnos'};}
+  var a=getTurnos(dist).filter(function(x){return x.fecha<=jue;});var l=a[a.length-1];return l?{v:l.total,fuente:'último turno cerrado ('+slotLabel(l)+')',viejo:l.fecha<addDays(jue,-7)}:{v:null,fuente:'sin turnos'};}
+/* ---------- arrastre de la proyección de la semana anterior ---------- */
+var ARR_CACHE={};
+function pedGuardado(dist,jue){return getPedidos(dist).filter(function(x){return x.id===idPG(dist,jue);})[0]||null;}
+/** camiones del programa de esa semana; si no hay programa, las OP de YPF de esos días */
+function programaO_OP(dist,jue){var g=pedGuardado(dist,jue);if(g)return g;var ops=getOPsGas(dist).filter(function(o){return o.estado!=='Anulado';});
+  return {dias:[jue].concat(diasPedido(jue)).map(function(f){return {fecha:f,litros:sum(ops.filter(function(o){return o.fechaDespacho===f;}).map(function(o){return +o.cant||0;}))||null};})};}
+/** ¿el camión del jueves ya figura descargado en los turnos de 00 a 12 de ese día? */
+function camionAntesDe12(dist,jue){var map=mapTurnos(getTurnos(dist));return [0,1].some(function(t){var r=map[dist+'#'+jue+'#'+t];return r&&(r.camiones||[]).some(function(c){return +c.litros>0;});});}
+/** lo que la semana anterior proyectaba para el jueves a las 12:00 (encadena las semanas sin datos) */
+function arrastre(dist,jue,depth){depth=depth||0;var k=dist+'#'+jue;if(ARR_CACHE[k]!==undefined)return ARR_CACHE[k];if(depth>104)return null;
+  ARR_CACHE[k]=null;var jp=addDays(jue,-7),g=pedGuardado(dist,jp),base=nuevoPedidoGasoil(dist,jp,depth+1);
+  if(g){var b2=clone(g);if(b2.existencia==null){b2.existencia=base.existencia;b2.exTipo=base.exTipo;b2.exFuente=base.exFuente;b2.cadena=base.cadena;}if(!b2.consumoDiario)b2.consumoDiario=base.consumoDiario;base=b2;}
+  if(base.existencia==null||!base.consumoDiario){return null;}
+  var pr=proyectar(base,programaO_OP(dist,addDays(jp,-7))),cons=consumoDe(base),dJ=pr.filter(function(x){return x.f===addDays(jue,-1);})[0];
+  if(!dJ)return null;
+  var out={v:Math.round(dJ.st-cons(jue)/2),cd:base.consumoDiario,desde:jp,cadena:base.exTipo==='arr'?(base.cadena||1)+1:1};
+  ARR_CACHE[k]=out;return out;}
+function consumoDe(p){return function(f){var t=typeof predConsumo==='function'?predConsumo(p.dist,f):null;return t!=null?t:(p.consumoDiario||0);};}
+function txtArrastre(a){return 'Viene de la proyección de la semana del '+fFecha(a.desde)+(a.cadena>1?' (encadenada '+a.cadena+' semanas sin existencia real)':'');}
+/** completa existencia y consumo que falten con el arrastre (no pisa lo cargado) */
+function completarArrastre(p){if(p.existencia!=null&&p.consumoDiario)return p;var a=arrastre(p.dist,p.fecha);if(!a)return p;
+  if(p.existencia==null){p.existencia=a.v;p.exTipo='arr';p.exFuente=txtArrastre(a);p.cadena=a.cadena;}
+  if(!p.consumoDiario){p.consumoDiario=a.cd;p.cdArr=true;}return p;}
 function consumo7(dist,jue){var map=mapTurnos(getTurnos(dist)),vs=[];for(var i=1;i<=7;i++){var x=diaDe(map,dist,addDays(jue,-i));var v=x.corrDia!=null?x.corrDia:x.exDia;if(v!=null&&v>0)vs.push(v);}
   return vs.length?{v:Math.round(sum(vs)/vs.length),n:vs.length}:{v:null,n:0};}
 function capacidadDe(dist){return sum(D(dist).cist.map(function(c){return c.cap;}));}
-function nuevoPedidoGasoil(dist,jue){
-  var ex=existenciaEn(dist,jue),c7=consumo7(dist,jue),u=me();
-  return {id:idPG(dist,jue),tipo:'gasoil',dist:dist,fecha:jue,capacidad:capacidadDe(dist),existencia:ex.v,exFuente:ex.fuente,consumoDiario:c7.v,c7n:c7.n,
+function nuevoPedidoGasoil(dist,jue,depth){
+  var ex=existenciaEn(dist,jue),c7=consumo7(dist,jue),u=me(),exT=/medición/.test(ex.fuente)?'med':ex.v!=null?'turno':null,a=null,cad;
+  if(ex.v==null||ex.viejo||c7.v==null){a=arrastre(dist,jue,depth||0);}
+  if(a&&(ex.v==null||ex.viejo)){ex={v:a.v,fuente:txtArrastre(a)};exT='arr';cad=a.cadena;}
+  var cdArr=false;if(c7.v==null&&a){c7={v:a.cd,n:0};cdArr=true;}
+  return {id:idPG(dist,jue),tipo:'gasoil',dist:dist,fecha:jue,capacidad:capacidadDe(dist),existencia:ex.v,exFuente:ex.fuente,exTipo:exT,cadena:cad,cdArr:cdArr,consumoDiario:c7.v,c7n:c7.n,
     dias:diasPedido(jue).map(function(f){return {fecha:f,litros:null};}),obs:['','','',''],solicitante:u?{legajo:u.legajo,nombre:u.nombre,cat:u.cat}:null,firma:null,estado:'borrador',creado:new Date().toISOString()};
 }
 /** proyección día por día desde el jueves 12:00 */
 function proyectar(p,prev){
-  var cons=function(f){var t=typeof predConsumo==='function'?predConsumo(p.dist,f):null;return t!=null?t:(p.consumoDiario||0);};
-  var st=p.existencia||0,out=[],cap=p.capacidad,umbral=(cfg.minAut||3);
-  st-=Math.round(cons(p.fecha)/2);out.push({f:p.fecha,lbl:'Jueves (desde las 12:00)',c:Math.round(cons(p.fecha)/2),cam:0,st:st,prev:true});
+  var cons=consumoDe(p);
+  var st=p.existencia||0,out=[],cap=p.capacidad,umbral=(cfg.minAut||3),camJ=0,camJnota='';
+  if(prev){var dj=(prev.dias||[]).filter(function(x){return x.fecha===p.fecha;})[0];if(dj&&dj.litros){camJ=dj.litros;
+    var med=p.exTipo==='med'||(!p.exTipo&&/medición/.test(p.exFuente||''));
+    if(med&&camionAntesDe12(p.dist,p.fecha)){camJ=0;camJnota='El camión del jueves ya figura descargado antes de las 12:00: está dentro de la medición.';}
+    else camJnota='Camión del programa anterior para este jueves: se suma porque no figura descargado antes de la medición de las 12:00.';}}
+  var cJ=Math.round(cons(p.fecha)/2);st+=camJ-cJ;out.push({f:p.fecha,lbl:'Jueves (desde las 12:00)',c:cJ,cam:camJ,camNota:camJnota,st:st,prev:true,aut:cons(p.fecha)?st/cons(p.fecha):null,lleno:camJ>0&&st+cJ>cap});
   for(var i=1;i<=11;i++){var f=addDays(p.fecha,i),c=Math.round(cons(f)),cam=0,nuevo=i>=5;
     if(!nuevo&&prev){var di=prev.dias.filter(function(x){return x.fecha===f;})[0];if(di&&di.litros)cam=di.litros;}
     if(nuevo){cam=p.dias[i-5].litros||0;}
@@ -2967,7 +3000,7 @@ function sugerir(p,prev){
     if(st-c<umbral*c){var t=CAMIONES_TIPO.filter(function(v){return v<=hueco;})[0];if(t){p.dias[i].litros=t;st+=t;}}
     st-=c;}
 }
-function viewPedidos(main){
+function viewPedidos(main){ARR_CACHE={};
   var A=isA(),hoy=todayISO();if(!pedSem)pedSem=juevesDe(hoy);
   main.innerHTML='<div class="wrap wide panel"><div class="ptitle"><div><h1>Pedidos</h1><p>'+(A?'Programa semanal de todos los distritos, N° de pedido de YPF por camión y pedidos de lubricante.':'Programa semanal de gasoil (se envía los jueves después de la medición de las 12:00) y pedidos de lubricante de '+esc(distName(SELD))+'.')+'</p></div>'+
     '<div class="toolbar">'+(A?'<label class="btn sec rm-file py-up" title="Excel «Pedidos» descargado del portal de YPF">Subir pedidos de YPF<input type="file" id="pdYpf" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></label>':'')+'<div class="field"><label for="pdJue">Semana (jueves)</label><input id="pdJue" type="date" value="'+pedSem+'"></div><button class="ghost" type="button" id="pdSync">Actualizar</button></div></div><div id="pdBody"></div></div>';
@@ -2981,7 +3014,10 @@ function viewPedidos(main){
 function opsDelPrograma(p){if(!p||!p.dias)return [];var fs=p.dias.map(function(d){return d.fecha;});return getOPsGas(p.dist).filter(function(o){return fs.indexOf(o.fechaDespacho)>=0&&o.estado!=='Anulado';});}
 function pedidosB(box,distArg,ofi){
   var dist=distArg||SELD,jue=pedSem,guardado=getPedidos(dist).filter(function(x){return x.id===idPG(dist,jue);})[0],prev=getPedidos(dist).filter(function(x){return x.id===idPG(dist,addDays(jue,-7));})[0]||null;
-  if(!pedTmp||pedTmp.id!==idPG(dist,jue))pedTmp=guardado?clone(guardado):nuevoPedidoGasoil(dist,jue);
+  if(!pedTmp||pedTmp.id!==idPG(dist,jue))pedTmp=completarArrastre(guardado?clone(guardado):nuevoPedidoGasoil(dist,jue));
+  if(!prev)prev=programaO_OP(dist,addDays(jue,-7));
+  var A_=isA(),arrA=A_&&pedTmp.exTipo!=='arr'&&pedTmp.existencia!=null?arrastre(dist,jue):null,prAnt=null;
+  if(arrA){var pa=clone(pedTmp);pa.existencia=arrA.v;pa.consumoDiario=arrA.cd;pa.exTipo='arr';prAnt=proyectar(pa,prev);}
   var soloVer=!ofi&&esB1(),p=pedTmp,conOP=opsDelPrograma(guardado).length,bloq=soloVer||!ofi&&!!guardado&&(guardado.estado==='cargado'||conOP>0),ed=!bloq,pr=proyectar(p,prev),tot=sum(p.dias.map(function(x){return x.litros;})),aut=p.consumoDiario?p.existencia/p.consumoDiario:null;
   var tarde=new Date()>new Date(jue+'T23:59:59'),ops=getOPsGas(dist).filter(function(o){return o.fechaDespacho>=addDays(jue,-14);}).sort(function(a,b){return a.fechaDespacho<b.fechaDespacho?-1:1;}),rec=opsRecibidas(dist);
   var predOk=typeof predConsumo==='function'&&predConsumo(dist,p.dias[0].fecha)!=null;
@@ -3001,16 +3037,21 @@ function pedidosB(box,distArg,ofi){
     (guardado?devueltoHTML(guardado.devuelto):'')+(soloVer?'<div class="banner"><span>Como Gerente Distrital revisás el programa que arma tu personal y lo firmás en conformidad'+(guardado&&guardado.estado!=='borrador'?': <button class="btn primary small" type="button" data-conf="pg|'+esc(guardado.id)+'">Firmar en conformidad</button> <button class="ghost small" type="button" data-devol="pg|'+esc(guardado.id)+'">Devolver con observación</button>':' cuando lo envíen.')+'</span></div>':'')+(bloq&&!soloVer?'<p class="banner warn">'+(conOP?'La oficina ya cargó '+conOP+' pedido(s) en YPF con este programa':'Este programa ya está cargado en YPF')+': no se puede modificar desde el distrito. Si hace falta un cambio, pedíselo a la oficina.</p>':'')+
     '<div class="ctl-sum">'+estadoPedido(p)+(p.estado==='borrador'&&tarde?' <span class="chip r">Vencido: se envía el jueves '+fFecha(jue)+'</span>':'')+'</div>'+
     '<div class="form-grid"><div class="field"><label>Capacidad total de almacenamiento</label><output>'+fmt(p.capacidad)+' L</output></div>'+
-    '<div class="field"><label for="pgEx">Existencia actual (L)</label><input id="pgEx" class="num" value="'+fmt(p.existencia)+'"><small class="hint">'+esc(p.exFuente||'')+'</small></div>'+
-    '<div class="field"><label for="pgCd">Consumo diario (L)</label><input id="pgCd" class="num" value="'+fmt(p.consumoDiario)+'"><small class="hint">Promedio de los últimos '+(p.c7n||0)+' días con datos. Se puede cambiar.</small></div>'+
+    '<div class="field"><label for="pgEx">Existencia actual (L)</label><input id="pgEx" class="num'+(p.exTipo==='arr'?' py-est':'')+'" value="'+fmt(p.existencia)+'"><small class="hint">'+(p.exTipo==='arr'?'<span class="chip y">Estimada</span> ':'')+esc(p.exFuente||'')+'</small></div>'+
+    '<div class="field"><label for="pgCd">Consumo diario (L)</label><input id="pgCd" class="num" value="'+fmt(p.consumoDiario)+'"><small class="hint">'+(p.cdArr?'Sin datos propios: usa el consumo de la semana anterior. Se puede cambiar.':'Promedio de los últimos '+(p.c7n||0)+' días con datos. Se puede cambiar.')+'</small></div>'+
     '<div class="field"><label>Disponibilidad para la descarga</label><output id="pgDisp">'+fmt(r2(p.capacidad-(p.existencia||0)))+' L</output></div><div class="field"><label>Autonomía disponible</label><output id="pgAut">'+(aut!=null?fmt(Math.round(aut*10)/10)+' días':'—')+'</output></div></div>'+
     '<div class="tablewrap"><table class="pg"><thead><tr><th>Día</th>'+DIAS_SEM.map(function(d){return '<th>'+d+'</th>';}).join('')+'<th>Total</th></tr></thead><tbody>'+
     '<tr><td>Fecha</td>'+p.dias.map(function(x){return '<td>'+fFecha(x.fecha)+'</td>';}).join('')+'<td></td></tr>'+
     '<tr><td>Litros</td>'+p.dias.map(function(x,i){return '<td><input class="num" id="pgd'+i+'" data-pgd="'+i+'" value="'+fmt(x.litros)+'" list="pgTipos" placeholder="—"></td>';}).join('')+'<td class="n"><b id="pgTot">'+fmt(tot)+'</b></td></tr></tbody></table></div>'+
     '<datalist id="pgTipos">'+CAMIONES_TIPO.map(function(v){return '<option value="'+fmt(v)+'">';}).join('')+'</datalist>'+
     '<div class="row-end" style="justify-content:flex-start"><button class="ghost" type="button" id="pgSug">Sugerir programa</button><span class="hint">Mantiene al menos '+(cfg.minAut||3)+' días de autonomía sin pasar la capacidad. '+(predOk?'Usa el consumo esperado según el pronóstico de temperatura.':'Usa el consumo diario promedio.')+'</span></div>'+
-    '<h4>Proyección de existencia</h4><div class="tablewrap"><table><thead><tr><th>Día</th><th>Consumo estimado</th><th>Camión</th><th>Existencia al final del día</th><th>Autonomía</th></tr></thead><tbody>'+pr.map(function(x){
-      return '<tr class="'+(x.bajo||x.st<0?'row-bad':'')+'"><td>'+(x.lbl||(DIAS_SEM[(diaSemana(x.f)+5)%7]+' '+fFecha(x.f)))+(x.prev&&!x.lbl?' <small class="hint">(semana anterior)</small>':'')+'</td><td class="n">'+fmt(x.c)+'</td><td class="n">'+(x.cam?fmt(x.cam):'—')+'</td><td class="n '+(x.st<0?'cbad':'')+'">'+fmt(x.st)+(x.lleno?' <span class="chip r">no entra</span>':'')+'</td><td class="n">'+(x.aut!=null?fmt(Math.round(x.aut*10)/10)+' días':'')+'</td></tr>';}).join('')+'</tbody></table></div>'+
+    '<h4>Proyección de existencia</h4>'+(function(){if(!prAnt)return '';var d=Math.round(p.existencia-arrA.v),dd=arrA.cd?Math.abs(d)/arrA.cd:0;
+      return '<div class="banner '+(dd>=1?'warn':'')+'"><span><b>Existencia declarada '+fmt(p.existencia)+' L</b> · la semana del '+fFecha(arrA.desde)+' proyectaba '+fmt(arrA.v)+' L para este jueves a las 12:00 · <b>desvío '+(d>0?'+':'')+fmt(d)+' L</b>'+(arrA.cd?' ('+fmt(Math.round(dd*10)/10)+' días de consumo)':'')+'</span></div>';})()+
+    '<div class="tablewrap"><table class="py-proy"><thead><tr><th>Día</th><th>Consumo estimado</th><th>Camión</th>'+(prAnt?'<th>Proyección anterior</th><th>Proyección actual</th>':'<th>Existencia al final del día</th>')+'<th>Autonomía</th></tr></thead><tbody>'+pr.map(function(x,i){
+      var bajo5=x.aut!=null&&x.aut<=5,ant=prAnt&&prAnt[i];
+      return '<tr class="'+(x.st<0?'row-bad':bajo5?'py-low':'')+'"><td>'+(x.lbl||(DIAS_SEM[(diaSemana(x.f)+5)%7]+' '+fFecha(x.f)))+(x.prev&&!x.lbl?' <small class="hint">(semana anterior)</small>':'')+'</td><td class="n">'+fmt(x.c)+'</td><td class="n"'+(x.camNota?' title="'+esc(x.camNota)+'"':'')+'>'+(x.cam?fmt(x.cam)+(x.camNota?' *':''):'—')+'</td>'+(ant?'<td class="n">'+fmt(ant.st)+'</td>':'')+'<td class="n '+(x.st<0?'cbad':'')+'">'+fmt(x.st)+(x.lleno?' <span class="chip r">no entra</span>':'')+'</td><td class="n">'+(x.aut!=null?fmt(Math.round(x.aut*10)/10)+' días':'')+'</td></tr>';}).join('')+'</tbody></table></div>'+
+    (pr[0].camNota?'<p class="hint">* '+esc(pr[0].camNota)+'</p>':'')+
+    (p.exTipo==='arr'?'<p class="hint">La existencia es estimada a partir de lo que proyectó la semana anterior. Cuando el distrito cargue la medición real, se reemplaza.</p>':'')+
     '<div class="form-grid">'+[0,1,2,3].map(function(i){return '<div class="field full"><label for="pgO'+i+'">Observación '+(i+1)+'</label><input id="pgO'+i+'" value="'+esc(p.obs[i]||'')+'"></div>';}).join('')+'</div>'+
     (ofi||soloVer?'':'<div class="fslot" style="max-width:420px"><b>Firma y aclaración · agente solicitante</b><canvas id="pgPad" class="pad small"></canvas><div class="pad-tools"><span>'+esc(p.solicitante?p.solicitante.nombre:'')+'</span><button class="ghost small" type="button" id="pgClr">Borrar</button></div></div>')+
     '<p class="hint" id="pgMsg"></p><div class="row-end"><button class="ghost" type="button" id="pgPdf">Descargar PDF para firmar (A4)</button><button class="ghost" type="button" id="pgXls">Excel</button>'+(bloq?'':ofi?'<button class="btn primary" type="button" id="pgSend">Guardar programa del distrito</button>':'<button class="btn" type="button" id="pgSave">Guardar borrador</button><button class="btn primary" type="button" id="pgSend">'+(p.estado==='enviado'?'Reenviar a la oficina':'Enviar a la oficina')+'</button>')+'</div></div>'+
@@ -3019,7 +3060,7 @@ function pedidosB(box,distArg,ofi){
     (ofi?'':lubListaHTML(dist));
   if($('#pgPad')){var pad=makePad($('#pgPad'),function(){return p.firma;},function(v){p.firma=v;});$('#pgClr').addEventListener('click',pad.clear);}
   function upd(){var t=sum(p.dias.map(function(x){return x.litros;}));$('#pgTot').textContent=fmt(t);$('#pgDisp').textContent=fmt(r2(p.capacidad-(p.existencia||0)))+' L';$('#pgAut').textContent=p.consumoDiario?fmt(Math.round(p.existencia/p.consumoDiario*10)/10)+' días':'—';}
-  box.addEventListener('input',function(e){var el=e.target,m;if(el.id==='pgEx')p.existencia=parseAR(el.value);else if(el.id==='pgCd')p.consumoDiario=parseAR(el.value);else if((m=el.id.match(/^pgO(\d)$/)))p.obs[+m[1]]=el.value;else if(el.dataset.pgd!=null)p.dias[+el.dataset.pgd].litros=parseAR(el.value);else return;upd();});
+  box.addEventListener('input',function(e){var el=e.target,m;if(el.id==='pgEx'){p.existencia=parseAR(el.value);p.exTipo='manual';p.exFuente='Cargada a mano';}else if(el.id==='pgCd')p.consumoDiario=parseAR(el.value);else if((m=el.id.match(/^pgO(\d)$/)))p.obs[+m[1]]=el.value;else if(el.dataset.pgd!=null)p.dias[+el.dataset.pgd].litros=parseAR(el.value);else return;upd();});
   box.addEventListener('change',function(e){var el=e.target;if(el.dataset.pgd!=null||el.id==='pgEx'||el.id==='pgCd'){el.value=fmt(parseAR(el.value));setTimeout(render,0);}});
   $('#pgSug').addEventListener('click',function(){sugerir(p,prev);render();toast('Programa sugerido. Revisalo antes de enviar.');});
   $('#pgPdf').addEventListener('click',function(){verPedidoGasoil(p);});
